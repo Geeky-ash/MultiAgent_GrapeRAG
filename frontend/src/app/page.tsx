@@ -18,6 +18,7 @@ interface Message {
   content: string;
   subgraph?: SubgraphItem[];
   score?: number;
+  method?: string;
 }
 
 export default function Home() {
@@ -32,9 +33,11 @@ export default function Home() {
   const [weights, setWeights] = useState<Record<string, number>>({});
   const [notice, setNotice] = useState("");
   const [mode, setMode] = useState("Connecting");
+  const [useGemini, setUseGemini] = useState(true);
+  const hosted = mode === "Gemini demo" || mode === "Extractive demo";
   useEffect(() => {
     fetch("/api/health").then(res => res.json()).then(data => {
-      setMode(data.mode === "extractive" ? "Extractive demo" : "Gemini");
+      setMode(data.mode === "gemini" ? "Gemini demo" : data.mode === "extractive" ? "Extractive demo" : "Gemini");
     }).catch(() => setMode("Offline"));
   }, []);
 
@@ -126,7 +129,7 @@ export default function Home() {
       const res = await fetch("/api/chat_stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: userMessage.content.trim(), documents, weights }),
+        body: JSON.stringify({ query: userMessage.content.trim(), documents, weights, use_gemini: mode === "Gemini demo" && useGemini }),
       });
       
       if (!res.ok) {
@@ -163,7 +166,7 @@ export default function Home() {
                     const thoughts = msg.streamThoughts || [];
                     return { ...msg, streamThoughts: [...thoughts, { agent: data.agent, text: data.message }] };
                   } else if (data.type === "done") {
-                    return { ...msg, content: data.answer, subgraph: data.subgraph, score: data.score, streamThoughts: [] };
+                    return { ...msg, content: data.answer, method: data.method, subgraph: data.subgraph, score: data.score, streamThoughts: [] };
                   }
                   return msg;
                 }));
@@ -212,7 +215,7 @@ export default function Home() {
             <input type="file" multiple accept=".pdf" className="hidden" onChange={handleUpload} disabled={isUploading || loading} />
           </label>
 
-          {mode === "Extractive demo" && <p className="text-xs leading-5 text-slate-500 mb-4">
+          {hosted && <p className="text-xs leading-5 text-slate-500 mb-4">
             Choose up to 5 text PDFs together (3 MB total). New uploads replace this tab’s documents. Refresh to clear them. Use sample data only.
           </p>}
           {notice && <p role="status" className="text-sm text-blue-700 mb-4">{notice}</p>}
@@ -252,7 +255,7 @@ export default function Home() {
                 </div>
                 <h3 className="text-xl font-semibold text-slate-700">Ask a question about your PDFs</h3>
                 <p className="text-sm text-center max-w-md">{documents.length ? "Ask about a detail in the text, then select a relationship to inspect its source." : "Upload a text PDF to explore its passages and the relationships between them."}</p>
-                {mode === "Extractive demo" && !documents.length && (
+                {hosted && !documents.length && (
                   <button type="button" disabled={isUploading} onClick={() => handleUpload()}
                     className="px-5 py-3 bg-blue-600 text-white font-semibold text-sm rounded-xl hover:bg-blue-700 disabled:opacity-50">
                     Try sample PDF
@@ -291,6 +294,7 @@ export default function Home() {
                     )}
 
                     {/* The Final Answer */}
+                    {msg.method && <span className="text-xs font-semibold text-blue-700">{msg.method}</span>}
                     {msg.content && (
                       <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-8 py-6 max-w-[95%] shadow-sm">
                         <div className="prose prose-slate prose-sm md:prose-base max-w-none">
@@ -374,6 +378,13 @@ export default function Home() {
         {/* Input Area */}
         <div className="bg-white border-t border-slate-200 p-6 z-20 shadow-[0_-4px_24px_rgba(0,0,0,0.02)]">
           <div className="max-w-4xl mx-auto">
+            {mode === "Gemini demo" && (
+              <label className="mb-3 flex items-start gap-2 text-xs text-slate-600">
+                <input type="checkbox" className="accent-blue-600" checked={useGemini}
+                  disabled={loading} onChange={e => setUseGemini(e.target.checked)} />
+                <span><strong>Use Gemini</strong> · Send this question and retrieved evidence to Google. Uncheck for PDF excerpts only.</span>
+              </label>
+            )}
             <form onSubmit={handleQuery} className="relative flex items-center">
               <input
                 type="text" maxLength={500}
@@ -385,13 +396,13 @@ export default function Home() {
               />
               <button
                 type="submit"
-                disabled={loading || isUploading || !query.trim() || (mode === "Extractive demo" && !documents.length)}
+                disabled={loading || isUploading || !query.trim() || (hosted && !documents.length)}
                 className="absolute right-2 top-2 bottom-2 bg-blue-600 text-white px-6 rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 Execute
               </button>
             </form>
-            <p className="text-center text-xs text-slate-400 mt-3 font-medium">{mode === "Extractive demo" ? "Extractive demo · Answers quote matching passages from your PDFs." : "Adaptive GraphRAG"}</p>
+            <p className="text-center text-xs text-slate-400 mt-3 font-medium">{hosted ? "Check answers against the source PDFs. Use sample documents only." : "Adaptive GraphRAG"}</p>
           </div>
         </div>
 

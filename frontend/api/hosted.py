@@ -1,5 +1,9 @@
 """Stateless web demo. Each query rebuilds its own stores from tab-local text."""
 import asyncio
+import aiohttp
+import time
+import logging
+from collections import deque
 import io
 import json
 import os
@@ -13,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfReader
 from src.agents.generator import GeneratorAgent
+from src.config import PromptTemplates, settings
 from src.storage.graph_store import GraphStore
 from src.storage.pdf_parser import generate_triples_and_chunks, parse_financial_entities
 from src.storage.vector_store import VectorStore
@@ -31,6 +36,7 @@ class Document(BaseModel):
 
 class Question(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+    use_gemini: bool = False
     query: str = Field(min_length=1, max_length=500)
     documents: List[Document] = Field(min_length=1, max_length=5)
     weights: Dict[str, float] = Field(default_factory=dict, max_length=500)
@@ -53,7 +59,7 @@ def read_pdf(data: bytes) -> str:
 
 @app.get("/api/health")
 def health() -> Dict[str, str]:
-    return {"status": "ok", "mode": "extractive"}
+    return {"status": "ok", "mode": "gemini" if settings.gemini_api_key else "extractive"}
 
 
 @app.post("/api/upload")
@@ -100,7 +106,72 @@ class Extractor(GeneratorAgent):
         return "\n\n".join(dict.fromkeys(x[1] for x in matches[:3])) or "Insufficient evidence in the uploaded PDFs."
 
 
-async def prepare(request: Question) -> Any:
+# Per-worker burst and hourly limits. A scaled deployment can have multiple workers.
+_calls: deque[float] = deque(maxlen=120)
+
+
+def reserve_call() -> bool:
+    now = time.monotonic()
+    while _calls and _calls[0] <= now - 3600:
+        _calls.popleft()
+    if len(_calls) >= 120 or (len(_calls) >= 10 and _calls[-10] > now - 60):
+        return False
+    _calls.append(now)
+    return True
+
+
+class HostedGenerator(Extractor):
+    """Use at most one Gemini request per question, including reflection steps."""
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled and bool(settings.gemini_api_key)
+        self.attempted = False
+        self.method = "PDF excerpts"
+
+    async def synthesize(self, query: str, evidence: str) -> str:
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        body = {
+            "systemInstruction": {"parts": [{"text": PromptTemplates.HOSTED_SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": json.dumps({
+                "question": query, "evidence": evidence
+            }, ensure_ascii=False)}]}],
+            "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.1},
+        }
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, json=body, allow_redirects=False,
+                                    headers={"x-goog-api-key": settings.gemini_api_key}) as response:
+                if response.status != 200:
+                    logging.warning("Gemini request failed with status %d", response.status)
+                    return ""
+                result = await response.json()
+        candidate = result["candidates"][0]
+        if candidate.get("finishReason") != "STOP":
+            return ""
+        answer = "".join(p.get("text", "") for p in candidate["content"]["parts"]
+                         if not p.get("thought")).strip()
+        refs = re.findall(r"\[([^\]\n]+)\]", answer)
+        labels = set(re.findall(r"^\[([^\]\n]+)\]:", evidence, re.MULTILINE))
+        if refs and all(r in labels for r in refs):
+            return answer
+        return ""
+
+    async def generate(self, query_raw: str, query_rewritten: str = "", fused_context: str = "",
+                       fallback_triples: Optional[List[Dict[str, Any]]] = None) -> str:
+        if self.enabled and not self.attempted and fused_context.strip():
+            self.attempted = True
+            if reserve_call():
+                try:
+                    answer = await self.synthesize(query_raw, fused_context[:12000])
+                    if answer:
+                        self.method = "Gemini 3.5 Flash-Lite"
+                        return answer
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, LookupError, TypeError):
+                    logging.warning("Gemini unavailable or invalid response")
+        self.method = "PDF excerpts (fallback)" if self.enabled else "PDF excerpts"
+        return await super().generate(query_raw, query_rewritten, fused_context, fallback_triples)
+
+
+async def prepare(request: Question, engine: HostedGenerator) -> Any:
     graph = GraphStore()
     vectors = VectorStore(memory_only=True)
     for i, doc in enumerate(request.documents, 1):
@@ -110,14 +181,15 @@ async def prepare(request: Question) -> Any:
             t["w0"] = min(1.0, max(0.1, request.weights.get(t["triple_id"], t["w0"])))
         await graph.add_triples(triples[:100])
         vectors.add_documents(chunks)
-    return build_graphrag_graph(graph=graph, vectors=vectors, engine=Extractor())
+    return build_graphrag_graph(graph=graph, vectors=vectors, engine=engine)
 
 
 @app.post("/api/chat_stream")
 async def chat(request: Question) -> StreamingResponse:
     if sum(len(d.text) for d in request.documents) > MAX_TEXT:
         raise HTTPException(413, "Too much text.")
-    workflow = await prepare(request)
+    engine = HostedGenerator(request.use_gemini)
+    workflow = await prepare(request, engine)
     state: Dict[str, Any] = {
         "query_raw": request.query, "query_rewritten": request.query,
         "uploaded_documents": [d.name for d in request.documents],
@@ -131,7 +203,8 @@ async def chat(request: Question) -> StreamingResponse:
                 event = {"type": "thought", "agent": node.split("_")[0].title(),
                          "message": "Processing document evidence"}
                 yield f"data: {json.dumps(event)}\n\n"
-        result = {"type": "done", "answer": state["generated_response"],
+        method = "Insufficient evidence" if state.get("fallback_invoked") else engine.method
+        result = {"type": "done", "method": method, "answer": state["generated_response"],
                   "score": state["verification_score"], "subgraph": state["retrieved_graph_triples"][:30]}
         yield f"data: {json.dumps(result)}\n\n"
 

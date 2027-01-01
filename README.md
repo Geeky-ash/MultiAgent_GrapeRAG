@@ -9,7 +9,7 @@ Ask questions about PDFs, see the passages behind an answer and inspect relation
 ## Try it in under a minute
 
 1. Open the [web app](https://adaptive-graphrag.vercel.app) and select **Try sample PDF**. This uploads a fictional résumé and fills in a question.
-2. Select **Execute** to ask “What skills does the candidate have?”
+2. Leave **Use Gemini** checked for AI synthesis, or uncheck it for PDF excerpts only. Select **Execute** to ask “What skills does the candidate have?”
 3. Compare the cited answer with the knowledge graph. Select **View Grounding** on the Python relationship to see the source filename.
 4. Use the feedback buttons to change graph weights for subsequent queries in the same tab.
 
@@ -23,13 +23,17 @@ Screenshots captured in Chromium with Playwright using the hosted API implementa
 
 | | Public demo | Local Gemini app |
 | --- | --- | --- |
-| Answer generation | Quotes matching source lines and adds chunk references | Uses Gemini to synthesize an answer from retrieved evidence |
+| Answer generation | Gemini 3.5 Flash-Lite with a labeled PDF excerpt fallback | Uses Gemini to synthesize an answer from retrieved evidence |
 | Retrieval | In-memory text similarity and graph traversal | In-memory fallback, optional Neo4j and ChromaDB |
-| Credentials | None | A Gemini API key for synthesis |
+| Credentials | Server-side key on Vercel, no visitor key | A Gemini API key for synthesis |
 | Storage | Tab-local text and feedback, separate stores for each query | Shared process state, optional Neo4j graph writes and local memory file |
 | Entry point | [hosted.py](frontend/api/hosted.py) | [index.py](frontend/api/index.py) |
 
 **No database is required for the demo.** The server extracts text from uploads. The tab sends that text with each question so the server can rebuild the graph and text index. Refreshing clears the tab. A new upload replaces the previous selection. Use non-sensitive samples only.
+
+When **Use Gemini** is enabled, the server sends the question and up to 12,000 characters of retrieved evidence to Google. Uploading a PDF alone does not call Gemini. The answer label shows whether Gemini or the excerpt fallback produced the result. The screenshots above show the excerpt workflow.
+
+Set `GEMINI_API_KEY` as a sensitive production environment variable in Vercel and redeploy to enable synthesis. Keep it out of browser code and Git. Without a key the hosted app offers excerpts only. Each question can make at most one Gemini call. Per-worker limits reduce bursts, but do not set a hard spending cap across deployments. Monitor provider usage and quotas.
 
 Choose up to five unlocked, text-based PDFs at once. The combined limits are 3 MB and 60,000 extracted characters, with up to 35 pages per PDF. The demo has no OCR. It works best with questions that use terms in the source text.
 
@@ -93,6 +97,6 @@ Run `.\venv\Scripts\python.exe -m pytest -q tests` from `frontend/api`. Some wor
 
 ## Deployment and project history
 
-Vercel builds [frontend](frontend/) as the project root. [vercel.json](frontend/vercel.json) routes API requests to the stateless FastAPI function. The [live health endpoint](https://adaptive-graphrag.vercel.app/api/health) reports the active mode.
+Vercel builds [frontend](frontend/) as the project root. [vercel.json](frontend/vercel.json) routes API requests to the stateless FastAPI function. The [live health endpoint](https://adaptive-graphrag.vercel.app/api/health) reports the configured mode. Check the label on a completed answer to verify actual provider use.
 
 [Ashirwad Sharma](https://github.com/Geeky-ash) started the [original project](adaptive_graphrag/). The integrated web application builds on [ketanaryan’s MultiGraph-Rag](https://github.com/ketanaryan/MultiGraph-Rag/tree/b97198d172b264876c87ff7c470742a5ab99100b).
