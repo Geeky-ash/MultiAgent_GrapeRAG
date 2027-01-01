@@ -1,14 +1,15 @@
 """LangGraph State Machine orchestrating Adaptive Agentic GraphRAG nodes."""
 
 import time
+from functools import partial
 from typing import Dict, Any, List, Optional
 from langgraph.graph import StateGraph, END
 
 from src.config import settings, PromptTemplates
 from src.schema import GraphRAGState
 from src.routing import reciprocal_rank_fusion
-from src.storage.vector_store import get_vector_store
-from src.storage.graph_store import get_graph_store
+from src.storage.vector_store import VectorStore, get_vector_store
+from src.storage.graph_store import GraphStore, get_graph_store
 from src.agents.planner import PlannerAgent
 from src.agents.generator import GeneratorAgent
 from src.agents.verifier import VerifierAgent
@@ -43,7 +44,7 @@ async def planner_node(state: GraphRAGState) -> Dict[str, Any]:
     }
 
 
-async def retriever_node(state: GraphRAGState) -> Dict[str, Any]:
+async def retriever_node(state: GraphRAGState, *, vectors: VectorStore = vector_store, graph: GraphStore = graph_store) -> Dict[str, Any]:
     """Retrieves context via Vector, Graph, or Hybrid fusion based on strategy."""
     start_t = time.time()
     strategy = state.get("routing_strategy", "vector")
@@ -60,14 +61,14 @@ async def retriever_node(state: GraphRAGState) -> Dict[str, Any]:
     g_triples: List[Dict[str, Any]] = []
 
     if strategy in ("vector", "hybrid"):
-        v_chunks = await vector_store.search(
+        v_chunks = await vectors.search(
             query=query,
             top_k=6,
             source_filter=uploaded_docs if uploaded_docs else None,
         )
 
     if strategy in ("graph", "hybrid"):
-        g_triples = await graph_store.query_subgraph(
+        g_triples = await graph.query_subgraph(
             entities=entities,
             depth=depth,
             source_filter=uploaded_docs if uploaded_docs else None,
@@ -75,7 +76,7 @@ async def retriever_node(state: GraphRAGState) -> Dict[str, Any]:
 
     # Ensure extracted triples from uploaded documents are always retrieved
     if uploaded_docs and not g_triples:
-        g_triples = await graph_store.query_subgraph(
+        g_triples = await graph.query_subgraph(
             entities=[],
             depth=depth,
             source_filter=uploaded_docs,
@@ -112,10 +113,10 @@ async def retriever_node(state: GraphRAGState) -> Dict[str, Any]:
     }
 
 
-async def generator_node(state: GraphRAGState) -> Dict[str, Any]:
+async def generator_node(state: GraphRAGState, *, engine: GeneratorAgent = generator) -> Dict[str, Any]:
     """Synthesizes answer grounded exclusively in retrieved fused context."""
     start_t = time.time()
-    answer = await generator.generate(
+    answer = await engine.generate(
         query_raw=state["query_raw"],
         query_rewritten=state.get("query_rewritten", state["query_raw"]),
         fused_context=state.get("fused_context", ""),
@@ -186,13 +187,13 @@ def verifier_conditional_router(state: GraphRAGState) -> str:
     return "fallback"
 
 
-def build_graphrag_graph() -> StateGraph:
+def build_graphrag_graph(*, vectors: VectorStore = vector_store, graph: GraphStore = graph_store, engine: GeneratorAgent = generator) -> StateGraph:
     """Constructs compiled LangGraph state graph."""
     workflow = StateGraph(GraphRAGState)
 
     workflow.add_node("planner_node", planner_node)
-    workflow.add_node("retriever_node", retriever_node)
-    workflow.add_node("generator_node", generator_node)
+    workflow.add_node("retriever_node", partial(retriever_node, vectors=vectors, graph=graph))
+    workflow.add_node("generator_node", partial(generator_node, engine=engine))
     workflow.add_node("verifier_node", verifier_node)
     workflow.add_node("fallback_node", fallback_node)
 

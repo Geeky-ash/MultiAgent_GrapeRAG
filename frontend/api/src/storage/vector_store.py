@@ -18,11 +18,12 @@ def compute_token_vector(text: str, vocab: List[str]) -> List[float]:
 class VectorStore:
     """Async-ready Vector Store wrapper with ChromaDB and in-memory fallback."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, memory_only: bool = False) -> None:
         self.collection_name = settings.chroma_collection_name
         self._is_connected = False
         self._seed_default_documents()
-        self._init_chroma()
+        if not memory_only:
+            self._init_chroma()
 
     def _seed_default_documents(self) -> None:
         """Initializes empty vector documents."""
@@ -51,7 +52,7 @@ class VectorStore:
             return
         self._documents.extend(to_add)
         for doc in to_add:
-            self._vocab.extend([w for w in doc["text"].lower().split() if w not in self._vocab])
+            self._vocab = list(dict.fromkeys([*self._vocab, *doc["text"].lower().split()]))
         if self._is_connected and hasattr(self, "_collection"):
             try:
                 ids = [d["chunk_id"] for d in to_add]

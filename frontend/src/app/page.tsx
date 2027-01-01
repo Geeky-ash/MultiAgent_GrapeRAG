@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { UploadCloud, FileText, CheckCircle, Database, GitBranch, ShieldCheck, Activity } from "lucide-react";
 
@@ -10,6 +10,7 @@ interface SubgraphItem {
   object: string;
   source?: string;
   weight?: number;
+  triple_id?: string;
 }
 
 interface Message {
@@ -27,26 +28,48 @@ export default function Home() {
   const [isUploading, setIsUploading] = useState(false);
   const [auditNode, setAuditNode] = useState<SubgraphItem | null>(null);
 
+  const [documents, setDocuments] = useState<{name: string; text: string}[]>([]);
+  const [weights, setWeights] = useState<Record<string, number>>({});
+  const [notice, setNotice] = useState("");
+  const [mode, setMode] = useState("Connecting");
+  useEffect(() => {
+    fetch("/api/health").then(res => res.json()).then(data => {
+      setMode(data.mode === "extractive" ? "Extractive demo" : "Gemini");
+    }).catch(() => setMode("Offline"));
+  }, []);
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files?.length) return;
     setIsUploading(true);
+    setNotice("");
     
     const formData = new FormData();
     Array.from(e.target.files).forEach((file) => {
       formData.append("files", file);
     });
 
+    e.target.value = "";
     try {
       const res = await fetch("/api/upload", {
         method: "POST",
         body: formData,
       });
       const data = await res.json();
+      if (!res.ok) {
+        setNotice(typeof data.detail === "string" ? data.detail : "Upload failed. Check the file size and format.");
+        return;
+      }
+      if (data.documents) {
+        setDocuments(data.documents);
+        setWeights({});
+        setMessages([]);
+        setAuditNode(null);
+      }
       if (data.uploaded_docs) {
         setUploadedDocs(data.uploaded_docs);
       }
     } catch (err) {
-      console.error(err);
+      setNotice("Upload failed. Please try a smaller text PDF.");
     } finally {
       setIsUploading(false);
     }
@@ -54,6 +77,17 @@ export default function Home() {
 
   const handleFeedback = async (subgraph: SubgraphItem[], isPositive: boolean) => {
     if (!subgraph.length) return;
+    if (documents.length) {
+      setWeights(prev => {
+        const updated = {...prev};
+        for (const {triple_id: id} of subgraph) {
+          if (id) updated[id] = Math.max(0.1, Math.min(1, (prev[id] ?? 1) * (isPositive ? 1.2 : 0.5)));
+        }
+        return updated;
+      });
+      setNotice("Feedback applied for the next question in this tab.");
+      return;
+    }
     try {
       const res = await fetch("/api/feedback", {
         method: "POST",
@@ -69,7 +103,7 @@ export default function Home() {
 
   const handleQuery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query) return;
+    if (!query.trim() || loading || isUploading) return;
 
     const userMessage: Message = { role: "user", content: query };
     setMessages((prev) => [...prev, userMessage]);
@@ -88,13 +122,14 @@ export default function Home() {
       const res = await fetch("/api/chat_stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: userMessage.content }),
+        body: JSON.stringify({ query: userMessage.content.trim(), documents, weights }),
       });
       
       if (!res.ok) {
         throw new Error(`API Error: ${res.status}`);
       }
 
+      let complete = false;
       const reader = res.body?.getReader();
       const decoder = new TextDecoder("utf-8");
       
@@ -115,6 +150,7 @@ export default function Home() {
               if (!dataStr) continue;
               try {
                 const data = JSON.parse(dataStr);
+                if (data.type === "done") complete = true;
                 
                 setMessages((prev) => prev.map((msg: any) => {
                   if (msg._id !== agentMessageId) return msg;
@@ -134,9 +170,10 @@ export default function Home() {
           }
         }
       }
+      if (!complete) throw new Error("Incomplete response");
     } catch (err) {
       setMessages((prev) => prev.map((msg: any) => 
-        msg._id === agentMessageId ? { ...msg, content: "Error connecting to backend." } : msg
+        msg._id === agentMessageId ? { ...msg, streamThoughts: [], content: "Could not finish the query. Check your documents and connection, then try again." } : msg
       ));
     } finally {
       setLoading(false);
@@ -144,10 +181,10 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans flex overflow-hidden">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans flex flex-col md:flex-row overflow-hidden">
       
       {/* Sidebar - Knowledge Base */}
-      <aside className="w-80 bg-white border-r border-slate-200 flex flex-col h-screen shrink-0 shadow-[4px_0_24px_rgba(0,0,0,0.02)] z-10">
+      <aside className="w-full md:w-80 bg-white border-r border-slate-200 flex flex-col md:h-screen shrink-0 shadow-[4px_0_24px_rgba(0,0,0,0.02)] z-10">
         <div className="p-6 border-b border-slate-100">
           <div className="flex items-center gap-3 mb-2">
             <div className="bg-blue-600 p-2 rounded-lg text-white">
@@ -155,7 +192,7 @@ export default function Home() {
             </div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900">Adaptive RAG</h1>
           </div>
-          <p className="text-xs text-slate-500 font-medium">Enterprise Knowledge Engine</p>
+          <p className="text-xs text-slate-500 font-medium">Document intelligence workspace</p>
         </div>
         
         <div className="p-6 flex-1 overflow-y-auto">
@@ -168,9 +205,13 @@ export default function Home() {
             <span className="text-sm font-semibold text-slate-600 group-hover:text-blue-600">
               {isUploading ? "Extracting Graph..." : "Upload PDFs"}
             </span>
-            <input type="file" multiple accept=".pdf" className="hidden" onChange={handleUpload} disabled={isUploading} />
+            <input type="file" multiple accept=".pdf" className="hidden" onChange={handleUpload} disabled={isUploading || loading} />
           </label>
 
+          {mode === "Extractive demo" && <p className="text-xs leading-5 text-slate-500 mb-4">
+            Choose up to 5 text PDFs together (3 MB total). New uploads replace this tab’s documents. Refresh to clear them. Use sample data only.
+          </p>}
+          {notice && <p role="status" className="text-sm text-blue-700 mb-4">{notice}</p>}
           <div className="space-y-2">
             {uploadedDocs.length === 0 ? (
               <div className="text-xs text-center text-slate-400 py-4 bg-slate-50 rounded-lg border border-slate-100">No documents ingested yet</div>
@@ -187,26 +228,26 @@ export default function Home() {
         
         <div className="p-4 bg-slate-50 border-t border-slate-200 text-xs text-slate-500 flex justify-between items-center">
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Backend Live
+            <span className="w-2 h-2 rounded-full bg-blue-500"></span> {mode}
           </div>
           <span className="font-mono">FastAPI</span>
         </div>
       </aside>
 
       {/* Main Chat Area */}
-      <main className="flex-1 flex flex-col h-screen relative">
+      <main className="min-w-0 flex-1 flex flex-col min-h-[65vh] md:h-screen relative">
         {/* Background Graphic */}
         <div className="absolute inset-0 opacity-[0.03] pointer-events-none" style={{ backgroundImage: 'radial-gradient(#3b82f6 1px, transparent 1px)', backgroundSize: '32px 32px' }}></div>
         
         <div className="flex-1 overflow-y-auto p-8 z-10 scroll-smooth">
           <div className="max-w-4xl mx-auto space-y-10">
             {messages.length === 0 && (
-              <div className="h-full flex flex-col items-center justify-center text-slate-400 mt-32 space-y-4">
+              <div className="h-full flex flex-col items-center justify-center text-slate-400 mt-6 md:mt-32 space-y-4">
                 <div className="w-16 h-16 bg-slate-100 rounded-2xl flex items-center justify-center border border-slate-200">
                   <GitBranch size={32} className="text-slate-300" />
                 </div>
-                <h3 className="text-xl font-semibold text-slate-700">Awaiting Query</h3>
-                <p className="text-sm text-center max-w-md">Upload your structural documents on the left, then ask a multi-hop reasoning question to trigger graph extraction.</p>
+                <h3 className="text-xl font-semibold text-slate-700">Ask a question about your PDFs</h3>
+                <p className="text-sm text-center max-w-md">{documents.length ? "Ask about a detail in the text, then select a relationship to inspect its source." : "Upload a text PDF to explore its passages and the relationships between them."}</p>
               </div>
             )}
             
@@ -243,7 +284,7 @@ export default function Home() {
                     {msg.content && (
                       <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-8 py-6 max-w-[95%] shadow-sm">
                         <div className="prose prose-slate prose-sm md:prose-base max-w-none">
-                          <ReactMarkdown>{msg.content}</ReactMarkdown>
+                          {documents.length ? <p className="whitespace-pre-wrap break-words">{msg.content}</p> : <ReactMarkdown>{msg.content}</ReactMarkdown>}
                         </div>
                       </div>
                     )}
@@ -251,7 +292,7 @@ export default function Home() {
                     {/* The Telemetry / Graph Trace */}
                     {(msg.subgraph && msg.subgraph.length > 0) && (
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 max-w-[95%] space-y-4 ml-6 shadow-inner">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap gap-2 items-center justify-between">
                           <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
                             <Activity size={14} /> Knowledge Extraction Trace
                           </h4>
@@ -274,14 +315,14 @@ export default function Home() {
                             </div>
                             {msg.score !== undefined && (
                               <div className="flex items-center gap-2 bg-white px-3 py-1 rounded-full border border-slate-200 shadow-sm">
-                                <ShieldCheck size={14} className={msg.score > 0.7 ? "text-emerald-500" : "text-amber-500"} />
-                                <span className="text-xs font-mono font-bold text-slate-700">Verif. Score: {msg.score.toFixed(2)}</span>
+                                <ShieldCheck size={14} className={msg.score >= 0.75 ? "text-emerald-500" : "text-amber-500"} />
+                                <span className="text-xs font-mono font-bold text-slate-700">Verification score: {msg.score.toFixed(2)}</span>
                               </div>
                             )}
                           </div>
                         </div>
                         
-                        <div className="grid gap-2">
+                        <div className="grid gap-2 overflow-auto">
                           {msg.subgraph.map((triplet, tIdx) => (
                             <div 
                               key={tIdx} 
@@ -325,29 +366,29 @@ export default function Home() {
           <div className="max-w-4xl mx-auto">
             <form onSubmit={handleQuery} className="relative flex items-center">
               <input
-                type="text"
+                type="text" maxLength={500}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Query the structural knowledge base..."
+                placeholder="Ask about your documents…"
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-6 pr-32 py-4 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-shadow text-base shadow-inner"
                 disabled={loading}
               />
               <button
                 type="submit"
-                disabled={loading || !query}
+                disabled={loading || isUploading || !query.trim() || (mode === "Extractive demo" && !documents.length)}
                 className="absolute right-2 top-2 bottom-2 bg-blue-600 text-white px-6 rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 Execute
               </button>
             </form>
-            <p className="text-center text-xs text-slate-400 mt-3 font-medium">Powered by Adaptive GraphRAG • Deterministic Algorithmic Verification Active</p>
+            <p className="text-center text-xs text-slate-400 mt-3 font-medium">{mode === "Extractive demo" ? "Extractive demo · Answers quote matching passages from your PDFs." : "Adaptive GraphRAG"}</p>
           </div>
         </div>
 
         {/* Audit Trail Modal */}
         {auditNode && (
-          <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-200">
-            <div className="bg-white w-[600px] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-200">
+            <div className="bg-white w-[600px] max-w-[96%] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
               <div className="bg-slate-900 p-4 flex justify-between items-center text-white">
                 <h3 className="font-bold flex items-center gap-2">
                   <ShieldCheck size={18} className="text-emerald-400" />
@@ -368,14 +409,14 @@ export default function Home() {
                 </div>
 
                 <div>
-                  <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Cryptographic Source Provenance</h4>
+                  <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Document source</h4>
                   <div className="bg-emerald-50 border border-emerald-100 rounded-lg p-4">
                     <div className="flex items-center justify-between mb-3">
                       <span className="font-mono text-xs font-bold text-emerald-800">SOURCE FILE:</span>
                       <span className="bg-emerald-200 text-emerald-900 text-[10px] px-2 py-0.5 rounded font-bold">{auditNode.source || "System Inference"}</span>
                     </div>
                     <p className="text-sm text-emerald-900/80 font-medium italic border-l-2 border-emerald-300 pl-3">
-                      "According to the ingested structural data from {auditNode.source}, it is algorithmically verified that the entity '{auditNode.subject}' inherently maintains a {auditNode.predicate} relationship with '{auditNode.object}'."
+                      This relationship was extracted from the source text. Check the original document before relying on it.
                     </p>
                   </div>
                 </div>
