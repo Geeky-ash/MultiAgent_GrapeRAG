@@ -1,4 +1,5 @@
 """Offline checks for hosted answer selection and request limits."""
+import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -45,7 +46,9 @@ async def test_check_source_labels(answer: str, valid: bool, monkeypatch: Any) -
         result = response.post.return_value.__aenter__.return_value
         result.status = 200
         result.json = AsyncMock(return_value={"candidates": [{
-            "finishReason": "STOP", "content": {"parts": [{"text": answer}]}
+            "finishReason": "STOP", "content": {"parts": [{"text": json.dumps({
+                "answer": "Python", "sources": [answer.split("[")[1][:-1]] if "[" in answer else []
+            })}]}
         }]})
         assert bool(await HostedGenerator(True).synthesize("Which skills?", CONTEXT)) is valid
 

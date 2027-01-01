@@ -130,12 +130,21 @@ class HostedGenerator(Extractor):
 
     async def synthesize(self, query: str, evidence: str) -> str:
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        labels = list(dict.fromkeys(re.findall(r"^\[([^\]\n]+)\]:", evidence, re.MULTILINE)))
+        if not labels:
+            self.reason = "missing source labels"
+            return ""
+        schema = {"type": "OBJECT", "properties": {
+            "answer": {"type": "STRING"},
+            "sources": {"type": "ARRAY", "items": {"type": "STRING", "enum": labels}},
+        }, "required": ["answer", "sources"]}
         body = {
             "systemInstruction": {"parts": [{"text": PromptTemplates.HOSTED_SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps({
                 "question": query, "evidence": evidence
             }, ensure_ascii=False)}]}],
-            "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.1},
+            "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.1,
+                                 "responseMimeType": "application/json", "responseSchema": schema},
         }
         timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -169,10 +178,12 @@ class HostedGenerator(Extractor):
             return ""
         answer = "".join(p.get("text", "") for p in candidate["content"]["parts"]
                          if not p.get("thought")).strip()
-        refs = re.findall(r"\[([^\]\n]+)\]", answer)
-        labels = set(re.findall(r"^\[([^\]\n]+)\]:", evidence, re.MULTILINE))
-        if refs and all(r in labels for r in refs):
-            return answer
+        payload = json.loads(answer)
+        refs = payload["sources"]
+        sentence = payload["answer"]
+        if (isinstance(sentence, str) and sentence.strip() and "[" not in sentence
+                and isinstance(refs, list) and refs and all(r in labels for r in refs)):
+            return sentence.strip() + " " + " ".join(f"[{r}]" for r in dict.fromkeys(refs))
         self.reason = "unverified citations"
         return ""
 
