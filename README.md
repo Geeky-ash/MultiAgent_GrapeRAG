@@ -1,4 +1,26 @@
 # MultiAgent_GrapeRAG: Adaptive Agentic GraphRAG
+ 
+## Run the integrated application
+
+The [Next.js frontend](frontend/) and [FastAPI backend](frontend/api/) come from [ketanaryan/MultiGraph-Rag at b97198d](https://github.com/ketanaryan/MultiGraph-Rag/tree/b97198d172b264876c87ff7c470742a5ab99100b). The [original Streamlit project](adaptive_graphrag/) remains available separately.
+
+From the repository root in Windows PowerShell, with Python and Node.js installed, run
+
+```powershell
+cd frontend
+npm ci
+cd api
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt streamlit graphviz pytest pytest-asyncio
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Set `GEMINI_API_KEY` in `frontend/api/.env` for answer generation. Use test credentials and sample documents when running the workflow tests, which can call Gemini. Keep secrets out of Git.
+
+Run `START_PROJECT_DEMO.bat` from the repository root. Choose **2** for the [web app](http://localhost:3000) and [API health check](http://localhost:8000/api/health), or **1** for Streamlit. For local demos, use non-sensitive PDFs. The API shares uploaded state across sessions.
+
+## Original project guide
+
 
 <div align="center">
 
@@ -8,7 +30,6 @@
 [![Google Gemini](https://img.shields.io/badge/LLM-Gemini%203.5%20%2F%203.6-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
 [![Neo4j](https://img.shields.io/badge/Graph-Neo4j%20Cypher-008CC1?logo=neo4j&logoColor=white)](https://neo4j.com/)
 [![ChromaDB](https://img.shields.io/badge/Vector-ChromaDB-purple)](https://www.trychroma.com/)
-[![Tests](https://img.shields.io/badge/Tests-19%2F19%20Passing-brightgreen)](https://docs.pytest.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **An enterprise-grade, hallucination-resistant Retrieval-Augmented Generation (RAG) framework combining multi-agent reflection loops, dynamic query complexity routing, temporal knowledge graph decay, and multi-hop reasoning.**
