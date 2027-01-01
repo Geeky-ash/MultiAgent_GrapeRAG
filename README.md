@@ -1,398 +1,98 @@
-# MultiAgent_GrapeRAG: Adaptive Agentic GraphRAG
- 
-## Run the integrated application
+# Adaptive Agentic GraphRAG
 
-The [Next.js frontend](frontend/) and [FastAPI backend](frontend/api/) come from [ketanaryan/MultiGraph-Rag at b97198d](https://github.com/ketanaryan/MultiGraph-Rag/tree/b97198d172b264876c87ff7c470742a5ab99100b). The [original Streamlit project](adaptive_graphrag/) remains available separately.
+[**Open the live demo**](https://adaptive-graphrag.vercel.app) · [Sample PDF](frontend/public/Sample_Resume.pdf) · [Architecture](ARCHITECTURE.md) · [Original Streamlit guide](adaptive_graphrag/README.md)
 
-From the repository root in Windows PowerShell, with Python and Node.js installed, run
+Ask questions about PDFs, see the passages behind an answer and inspect relationships extracted from the documents. A LangGraph workflow plans retrieval, gathers evidence, produces an answer and checks it before returning it.
+
+![A sample résumé query returns a cited skills list and six graph relationships](docs/screenshots/evidence.png)
+
+## Try it in under a minute
+
+1. Open the [web app](https://adaptive-graphrag.vercel.app) and select **Try sample PDF**. This uploads a fictional résumé and fills in a question.
+2. Select **Execute** to ask “What skills does the candidate have?”
+3. Compare the cited answer with the knowledge graph. Select **View Grounding** on the Python relationship to see the source filename.
+4. Use the feedback buttons to change graph weights for subsequent queries in the same tab.
+
+| Upload workspace | Source inspection |
+| --- | --- |
+| [![Workspace with PDF upload and sample button](docs/screenshots/workspace.png)](docs/screenshots/workspace.png) | [![Source dialog for the HAS_SKILL relationship](docs/screenshots/source.png)](docs/screenshots/source.png) |
+
+Screenshots captured in Chromium with Playwright using the hosted API implementation and the included sample. The verification score is a heuristic. Always compare important claims with the original PDF.
+
+## How the two modes differ
+
+| | Public demo | Local Gemini app |
+| --- | --- | --- |
+| Answer generation | Quotes matching source lines and adds chunk references | Uses Gemini to synthesize an answer from retrieved evidence |
+| Retrieval | In-memory text similarity and graph traversal | In-memory fallback, optional Neo4j and ChromaDB |
+| Credentials | None | A Gemini API key for synthesis |
+| Storage | Tab-local text and feedback, separate stores for each query | Shared process state, optional Neo4j graph writes and local memory file |
+| Entry point | [hosted.py](frontend/api/hosted.py) | [index.py](frontend/api/index.py) |
+
+**No database is required for the demo.** The server extracts text from uploads. The tab sends that text with each question so the server can rebuild the graph and text index. Refreshing clears the tab. A new upload replaces the previous selection. Use non-sensitive samples only.
+
+Choose up to five unlocked, text-based PDFs at once. The combined limits are 3 MB and 60,000 extracted characters, with up to 35 pages per PDF. The demo has no OCR. It works best with questions that use terms in the source text.
+
+For persistent local graph data, configure `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` and `NEO4J_DATABASE` in `frontend/api/.env`. The current ChromaDB client is ephemeral. Saving the graph alone does not save the original PDFs, vector index or chat sessions.
+
+## How the workflow answers a question
+
+```mermaid
+flowchart TD
+    Q[Question] --> P[Planner]
+    P --> R[Retrieve passages and graph triples]
+    R --> G[Generate answer]
+    G --> V{Score at least 0.75?}
+    V -->|Yes| A[Return answer and evidence]
+    V -->|No| C{Retry available?}
+    C -->|Yes| P
+    C -->|No| F[Return insufficient evidence response]
+```
+
+The [workflow](frontend/api/src/workflow/state_machine.py) uses hybrid retrieval for uploaded documents. Reciprocal rank fusion combines passage and graph results. The verifier weights faithfulness at 50%, answer relevance at 30% and temporal validity at 20%. The default retry limit is three.
+
+## Run locally
+
+Use Python 3.12 and Node.js 22 or newer. From the repository root in Windows PowerShell, install the dependencies once.
 
 ```powershell
 cd frontend
 npm ci
 cd api
 python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt streamlit graphviz pytest pytest-asyncio
-if (!(Test-Path .env)) { Copy-Item .env.example .env }
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Set `GEMINI_API_KEY` in `frontend/api/.env` for answer generation. Use test credentials and sample documents when running the workflow tests, which can call Gemini. Keep secrets out of Git.
+Start the same backend used in the public demo from `frontend/api`.
 
-Run `START_PROJECT_DEMO.bat` from the repository root. Choose **2** for the [web app](http://localhost:3000) and [API health check](http://localhost:8000/api/health), or **1** for Streamlit. For local demos, use non-sensitive PDFs. The API shares uploaded state across sessions.
-
-## Original project guide
-
-
-<div align="center">
-
-[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![LangGraph](https://img.shields.io/badge/Multi--Agent-LangGraph-FF6F00?logo=langchain&logoColor=white)](https://github.com/langchain-ai/langgraph)
-[![Streamlit](https://img.shields.io/badge/UI-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![Google Gemini](https://img.shields.io/badge/LLM-Gemini%203.5%20%2F%203.6-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
-[![Neo4j](https://img.shields.io/badge/Graph-Neo4j%20Cypher-008CC1?logo=neo4j&logoColor=white)](https://neo4j.com/)
-[![ChromaDB](https://img.shields.io/badge/Vector-ChromaDB-purple)](https://www.trychroma.com/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-**An enterprise-grade, hallucination-resistant Retrieval-Augmented Generation (RAG) framework combining multi-agent reflection loops, dynamic query complexity routing, temporal knowledge graph decay, and multi-hop reasoning.**
-
-[Features](#-key-features) • [System Architecture](#-system-architecture) • [Mathematical Formulations](#-mathematical-formulations) • [Quickstart Guide](#-quickstart-guide) • [Multi-Hop Reasoning](#-multi-hop-pdf-reasoning) • [Project Structure](#-project-structure)
-
-</div>
-
----
-
-## 🌟 Key Features
-
-- 🧠 **Dynamic Policy Complexity Routing ($C(Q)$)**: Continuously evaluates query complexity via a logistic sigmoid model, dynamically steering retrieval between:
-  - **Single-hop Vector Search** (Dense cosine similarity via ChromaDB)
-  - **Multi-hop Graph Traversal** (Cypher path expansion via Neo4j)
-  - **Hybrid Retrieval** (Reciprocal Rank Fusion — RRF)
-- ⏳ **Temporal Edge Decay & Graph Pruning**: Penalizes outdated relationships using continuous exponential decay: $w(e, t) = w_0 \cdot \exp(-\lambda (t_0 - t_e))$. Prunes any edges falling below threshold ($w < 0.30$).
-- 🛡️ **Extrinsic Verification Gating ($S_{\text{total}}$)**: Programmatically validates synthesized answers across faithfulness, relevance, temporal freshness, and mathematical reconciliation ($S_{\text{total}} \ge 0.75$).
-- 🔄 **LangGraph Self-Correction Reflection Loop**: Enforces reflection cycles bounded by a strict retry limit ($N_{\text{retry}} = 3$) with deterministic fallback if validation fails.
-- ⚡ **Multi-Model Gemini Fallback Cascade**: Production-ready LLM generator featuring automatic failover across active Gemini models (`gemini-3.5-flash`, `gemini-3.6-flash`, `gemini-3-flash-preview`) with exponential backoff for HTTP 503/429 resilience.
-- 📄 **Multi-PDF Concept Triplet Extraction**: Automatically parses uploaded PDFs (invoices, challans, resumes, technical specs) into atomic, domain-specific $(s, p, o)$ knowledge triplets and dense vector embeddings.
-- 📊 **Interactive Streamlit Telemetry Console**: Dark-mode glassmorphic UI featuring live GraphViz subgraph visualization, execution latency metrics, routing modality badges, verification scorecards, and node-by-node execution traces.
-- 🚀 **Zero-Infrastructure In-Memory Fallbacks**: Runs instantly out of the box without requiring Docker, Neo4j, or external vector servers.
-
----
-
-## 🏗️ System Architecture
-
-```
-                             User Query (Q)
-                                   │
-                                   ▼
-                        ┌─────────────────────┐
-                        │    Planner Agent    │
-                        │ (src/agents/planner)│
-                        └──────────┬──────────┘
-                                   │ Rewrites Q, Computes C(Q),
-                                   │ Identifies Entities & Traversal Depth
-                                   ▼
-                        ┌─────────────────────┐
-                        │   Policy Routing    │
-                        │  (src/routing.py)   │
-                        └──────────┬──────────┘
-                                   │
-        ┌──────────────────────────┼──────────────────────────┐
-        │ C(Q) < 0.35              │ 0.35 <= C(Q) < 0.70      │ C(Q) >= 0.70
-        ▼                          ▼                          ▼
-┌───────────────┐          ┌───────────────┐          ┌───────────────┐
-│ Vector Search │          │ Hybrid Search │          │ Graph Search  │
-│  (ChromaDB)   │          │ (Chroma+Neo4j)│          │ (Neo4j Cypher)│
-│ Dense Cosine  │          │ RRF Algorithm │          │Temporal Prune │
-└───────┬───────┘          └───────┬───────┘          └───────┬───────┘
-        │                          │                          │
-        └──────────────────────────┼──────────────────────────┘
-                                   ▼
-                        ┌─────────────────────┐
-                        │ Context Fusion Node │
-                        │  Fuses K Passages + │
-                        │  Knowledge Triples  │
-                        └──────────┬──────────┘
-                                   ▼
-                        ┌─────────────────────┐
-                        │   Generator Agent   │
-                        │   Gemini Cascade +  │
-                        │ Backoff & Citations │
-                        └──────────┬──────────┘
-                                   │ Candidate Answer Y
-                                   ▼
-                        ┌─────────────────────┐
-                        │   Verifier Agent    │
-                        │ RAGAS Faithfulness, │
-                        │ Relevance & Freshness
-                        └──────────┬──────────┘
-                                   │ Computes S_total
-                                   ▼
-                    ┌──────────────────────────────┐
-                    │ S_total >= T_verify (0.75)?  │
-                    └──────────────┬───────────────┘
-                                   │
-                 ├── YES ──────────┴────────── NO ───┐
-                 ▼                                   ▼
-         ┌──────────────┐                   ┌──────────────────┐
-         │ Final Output │                   │ Retry Count < 3? │
-         │    [END]     │                   └────────┬─────────┘
-         └──────────────┘                            │
-                                   ├── YES ──────────┴────────── NO ───┐
-                                   ▼                                   ▼
-                        ┌─────────────────────┐             ┌──────────────────────┐
-                        │  Reflection Loop    │             │ Deterministic        │
-                        │  -> Re-plan Query   │             │ Grounded Fallback    │
-                        │  (N_retry = N + 1)  │             │ -> [END]             │
-                        └─────────────────────┘             └──────────────────────┘
-```
-
----
-
-## 📐 Mathematical Formulations
-
-### 1. Dynamic Complexity Metric $C(Q)$
-$$\mathcal{L}(Q) = w_1 \cdot \text{len}(Q) + w_2 \cdot |\mathcal{E}_Q| + w_3 \cdot D_{\text{hop}}(Q) + w_4 \cdot \mathbb{I}_{\text{rel}}(Q)$$
-$$C(Q) = \sigma\left(\frac{\mathcal{L}(Q) - \mu_c}{\tau_c}\right) = \frac{1}{1 + \exp\left(-\frac{\mathcal{L}(Q) - \mu_c}{\tau_c}\right)}$$
-- $C(Q) < 0.35 \implies$ **Vector Retrieval** (ChromaDB)
-- $0.35 \le C(Q) < 0.70 \implies$ **Hybrid Retrieval** (RRF Fusion)
-- $C(Q) \ge 0.70 \implies$ **Graph Multi-Hop Traversal** (Neo4j Cypher)
-
-### 2. Temporal Edge Weight Decay
-Outdated relationships lose confidence exponentially over time:
-$$w(e, t) = w_0 \cdot \exp(-\lambda (t_0 - t_e))$$
-Where:
-- $w_0$: Initial edge confidence ($1.0$).
-- $\lambda$: Decay rate ($\lambda = 0.015$).
-- $t_0 - t_e$: Elapsed days since edge formation.
-- Edges with $w(e, t) < 0.30$ are pruned from the active subgraph.
-
-### 3. Reciprocal Rank Fusion (RRF)
-$$\text{RRF}(d) = \sum_{m \in \{\text{vector}, \text{graph}\}} \frac{1}{k + r_m(d)}$$
-Where $k = 60$ and $r_m(d)$ is the ordinal rank of document $d$ in retrieval modality $m$.
-
-### 4. Extrinsic Verification Score $S_{\text{total}}$
-$$S_{\text{total}} = \alpha \cdot S_{\text{faith}} + \beta \cdot S_{\text{ans\_rel}} + \gamma \cdot S_{\text{temp}}$$
-- Weights: $\alpha = 0.40$, $\beta = 0.35$, $\gamma = 0.25$.
-- Threshold: $T_{\text{verify}} = 0.75$.
-- Automatic mathematical reconciliation penalty if numerical claims disagree with parsed source documents.
-
----
-
-## 🚀 Quickstart Guide
-
-### Prerequisites
-- **Python 3.10+** (Tested on Python 3.10, 3.11, 3.12, and 3.14)
-- **Git**
-- *(Optional)* **Docker & Docker Compose** (for hosting live Neo4j and ChromaDB servers)
-- **Google Gemini API Key** ([Get a free key from Google AI Studio](https://aistudio.google.com/))
-
----
-
-### Step 1: Clone the Repository
-```bash
-git clone https://github.com/Geeky-ash/MultiAgent_GrapeRAG.git
-cd MultiAgent_GrapeRAG
-```
-
----
-
-### Step 2: Set Up Virtual Environment
-
-**On Windows (PowerShell):**
 ```powershell
-cd adaptive_graphrag
-python -m venv venv
-.\venv\Scripts\Activate.ps1
+.\venv\Scripts\python.exe -m uvicorn hosted:app --port 8000
 ```
 
-**On Linux / macOS:**
-```bash
-cd adaptive_graphrag
-python3 -m venv venv
-source venv/bin/activate
+Open a second terminal at the repository root.
+
+```powershell
+cd frontend
+npm run dev
 ```
 
----
+Open [localhost:3000](http://localhost:3000). Check [API health](http://localhost:8000/api/health) if the interface cannot connect.
 
-### Step 3: Install Dependencies
-```bash
-pip install --upgrade pip
-pip install -r requirements.txt
+### Optional Gemini and Streamlit setup
+
+From `frontend/api`, prepare the local configuration.
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+.\venv\Scripts\python.exe -m pip install streamlit graphviz pytest pytest-asyncio
 ```
 
----
+Set `GEMINI_API_KEY` in the ignored `.env` file. Keep credentials out of Git. Gemini requests may send document text to the provider and incur usage charges. Run `index:app` in place of `hosted:app` for Gemini, or use [START_PROJECT_DEMO.bat](START_PROJECT_DEMO.bat) from the root. Keep this single-user backend local because it shares state across requests.
 
-### Step 4: Configure Environment Variables
-Copy the template configuration file:
-```bash
-cp .env.example .env
-```
+Run `.\venv\Scripts\python.exe -m pytest -q tests` from `frontend/api`. Some workflow tests require live Gemini access.
 
-Open `.env` in your editor and provide your Gemini API key:
-```ini
-# --- Gemini API Configuration ---
-GEMINI_API_KEY="your_actual_gemini_api_key_here"
-GEMINI_MODEL="gemini-3.5-flash"
+## Deployment and project history
 
-# --- Storage Layer Settings (Default In-Memory Fallbacks Active) ---
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=graphrag_password
-NEO4J_DATABASE=neo4j
+Vercel builds [frontend](frontend/) as the project root. [vercel.json](frontend/vercel.json) routes API requests to the stateless FastAPI function. The [live health endpoint](https://adaptive-graphrag.vercel.app/api/health) reports the active mode.
 
-CHROMA_HOST=localhost
-CHROMA_PORT=8000
-CHROMA_PERSIST_DIRECTORY=./data/chroma
-CHROMA_COLLECTION_NAME=adaptive_graphrag_chunks
-```
-
-> [!NOTE]
-> **No Docker required to start!** If Neo4j or ChromaDB instances are not running, the system automatically engages high-performance in-memory graph and vector backends seamlessly.
-
----
-
-### Step 5: Generate Sample Multi-Hop PDFs
-Generate interlinked test PDFs demonstrating cross-document multi-hop reasoning:
-```bash
-python scripts/generate_multihop_pdfs.py
-```
-This generates 3 linked documents in `sample_pdfs/`:
-1. `Doc_1_Architecture.pdf`: Project Aether $\rightarrow$ Subsystem-X9
-2. `Doc_2_Hardware.pdf`: Subsystem-X9 $\rightarrow$ Helios Processing Core
-3. `Doc_3_Supplier.pdf`: Helios Processing Core $\rightarrow$ QuantumTech Foundry
-
----
-
-### Step 6: Run the Test Suite
-Verify that all unit tests, routing boundaries, temporal formulas, and state machines pass:
-```bash
-python -m pytest tests/ -v
-```
-Expected output:
-```
-======================= 19 passed, 1 warning in ~50s =======================
-```
-
----
-
-### Step 7: Launch the Streamlit Dashboard
-```bash
-python -m streamlit run ui/app.py
-```
-Open your browser and navigate to:
-```
-http://localhost:8501
-```
-
----
-
-### Step 8: (Optional) Launch Dedicated Storage Backends
-If you wish to use production Dockerized Neo4j and ChromaDB containers:
-```bash
-docker compose up -d
-```
-- **Neo4j Browser**: `http://localhost:7474` (User: `neo4j`, Password: `graphrag_password`)
-- **ChromaDB Endpoint**: `http://localhost:8000`
-
-To shut down containers:
-```bash
-docker compose down
-```
-
----
-
-## 🔍 Multi-Hop PDF Reasoning
-
-Adaptive Agentic GraphRAG excels at resolving cross-document transitive relationships that traditional vector RAG misses:
-
-```
-[Doc 1: Architecture]           [Doc 2: Hardware]              [Doc 3: Supplier]
-┌──────────────────┐           ┌──────────────────┐           ┌──────────────────┐
-│  Project Aether  │──(runs)──>│   Subsystem-X9   │──(powered)─>│   Helios Core    │──(made by)──> QuantumTech Foundry
-└──────────────────┘           └──────────────────┘           └──────────────────┘
-```
-
-### Try This Query in the UI:
-> *"Who is the primary manufacturer responsible for fabricating the hardware unit that powers Project Aether?"*
-
-**Expected Grounded Answer:**
-> **QuantumTech Foundry** is the primary manufacturer.
->
-> **Logical Chain:**
-> 1. *Project Aether* operates on *Subsystem-X9* (`Doc_1_Architecture.pdf`).
-> 2. *Subsystem-X9* is powered by the *Helios Processing Core* (`Doc_2_Hardware.pdf`).
-> 3. The *Helios Processing Core* is manufactured exclusively by *QuantumTech Foundry* (`Doc_3_Supplier.pdf`).
-
-The interactive GraphViz viewer will render the 3-hop connected path with clean relationship badges and verification scores!
-
----
-
-## 📁 Project Structure
-
-```
-MultiAgent_GrapeRAG/
-├── .gitignore                   # Root Git ignore rules
-├── README.md                    # Main repository documentation
-└── adaptive_graphrag/
-    ├── .env.example             # Environment template
-    ├── docker-compose.yml       # Neo4j and ChromaDB services
-    ├── requirements.txt         # Core Python dependencies
-    ├── ARCHITECTURE.md          # Full architectural specification
-    ├── PRD.md                   # Product Requirements Document
-    ├── DESIGN.md                # System design guidelines
-    ├── RULES.md                 # Development & LOC constraints (<250 LOC)
-    ├── TESTING.md               # Test coverage & verification specs
-    ├── sample_pdfs/             # Generated multi-hop test documents
-    ├── scripts/
-    │   └── generate_multihop_pdfs.py  # Multi-hop PDF generator
-    ├── src/
-    │   ├── config.py            # Centralized settings & Pydantic models
-    │   ├── schema.py            # StateGraph TypedDict schema definitions
-    │   ├── routing.py           # Complexity evaluation & RRF algorithms
-    │   ├── storage/
-    │   │   ├── graph_store.py   # Neo4j / In-memory graph with temporal decay
-    │   │   ├── vector_store.py  # ChromaDB / In-memory dense cosine search
-    │   │   └── pdf_parser.py    # Multi-PDF triplet extractor & parser
-    │   ├── agents/
-    │   │   ├── planner.py       # Query rewriting & plan formulation
-    │   │   ├── generator.py     # Gemini cascade with backoff & citations
-    │   │   └── verifier.py      # Faithfulness & relevance verification
-    │   ├── workflow/
-    │   │   └── state_machine.py # Compiled LangGraph StateGraph pipeline
-    │   └── utils/
-    │       └── metrics.py       # RAGAS metrics & math reconciliation
-    ├── tests/
-    │   ├── conftest.py          # Pytest fixtures & setup
-    │   ├── test_routing.py      # Routing policy & RRF tests
-    │   ├── test_graph.py        # Temporal decay & subgraph query tests
-    │   ├── test_pdf_parser.py   # Triplet extraction & entity tests
-    │   └── test_workflow.py     # End-to-end LangGraph execution tests
-    └── ui/
-        ├── app.py               # Streamlit application entry point
-        └── styles.py            # Editorial dark-mode UI stylesheet
-```
-
----
-
-## ⚙️ Configuration Reference
-
-Key settings configurable via `adaptive_graphrag/.env`:
-
-| Parameter | Default | Description |
-|---|---|---|
-| `GEMINI_API_KEY` | *(Required)* | Google Gemini API key for generation & extraction |
-| `GEMINI_MODEL` | `gemini-3.5-flash` | Default Gemini model to attempt first |
-| `ROUTING_TAU_1` | `0.35` | Lower threshold: Below this routes to Vector search |
-| `ROUTING_TAU_2` | `0.70` | Upper threshold: Above this routes to Graph search |
-| `TEMPORAL_DECAY_LAMBDA` | `0.015` | Exponential decay rate $\lambda$ for edge confidence |
-| `VERIFICATION_THRESHOLD` | `0.75` | Minimum $S_{\text{total}}$ score required to pass verification |
-| `MAX_REFLECTIONS` | `3` | Maximum retry attempts for self-correcting reflection loop |
-
----
-
-## 🧪 Benchmarking
-
-Benchmark routing efficiency, retrieval latency, and answer accuracy across synthetic queries:
-```bash
-python benchmarks/run_benchmark.py
-```
-
----
-
-## 🛡️ Quality Standards
-
-This codebase strictly adheres to enterprise engineering standards:
-- **Strict LOC Budget**: Every single Python file is strictly under **250 lines of code** for maximal maintainability.
-- **Zero Mock Fallbacks**: Production answers are synthesized directly from verified context and knowledge graph evidence.
-- **100% Type Annotated**: Full `typing` and Pydantic schema validation across all inputs and outputs.
-- **Self-Healing Resilience**: Automatically cascades across alternative Gemini models and uses exponential backoff during high-demand periods.
-
----
-
-## 📄 License
-
-Distributed under the **MIT License**. See `LICENSE` for more information.
-
----
-
-<div align="center">
-Developed with ❤️ by <a href="https://github.com/Geeky-ash">Ashirwad Sharma</a>
-</div>
+[Ashirwad Sharma](https://github.com/Geeky-ash) started the [original project](adaptive_graphrag/). The integrated web application builds on [ketanaryan’s MultiGraph-Rag](https://github.com/ketanaryan/MultiGraph-Rag/tree/b97198d172b264876c87ff7c470742a5ab99100b).

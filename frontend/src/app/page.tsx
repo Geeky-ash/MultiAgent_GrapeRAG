@@ -38,18 +38,21 @@ export default function Home() {
     }).catch(() => setMode("Offline"));
   }, []);
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files?.length) return;
+  const handleUpload = async (e?: React.ChangeEvent<HTMLInputElement>) => {
+    if (e && !e.target.files?.length) return;
     setIsUploading(true);
     setNotice("");
     
     const formData = new FormData();
-    Array.from(e.target.files).forEach((file) => {
-      formData.append("files", file);
-    });
-
-    e.target.value = "";
     try {
+      if (e?.target.files) {
+        Array.from(e.target.files).forEach(file => formData.append("files", file));
+        e.target.value = "";
+      } else {
+        const sample = await fetch("/Sample_Resume.pdf");
+        if (!sample.ok) throw new Error("Sample PDF unavailable");
+        formData.append("files", await sample.blob(), "Sample_Resume.pdf");
+      }
       const res = await fetch("/api/upload", {
         method: "POST",
         body: formData,
@@ -61,6 +64,7 @@ export default function Home() {
       }
       if (data.documents) {
         setDocuments(data.documents);
+        setQuery(e ? "" : "What skills does the candidate have?");
         setWeights({});
         setMessages([]);
         setAuditNode(null);
@@ -248,6 +252,12 @@ export default function Home() {
                 </div>
                 <h3 className="text-xl font-semibold text-slate-700">Ask a question about your PDFs</h3>
                 <p className="text-sm text-center max-w-md">{documents.length ? "Ask about a detail in the text, then select a relationship to inspect its source." : "Upload a text PDF to explore its passages and the relationships between them."}</p>
+                {mode === "Extractive demo" && !documents.length && (
+                  <button type="button" disabled={isUploading} onClick={() => handleUpload()}
+                    className="px-5 py-3 bg-blue-600 text-white font-semibold text-sm rounded-xl hover:bg-blue-700 disabled:opacity-50">
+                    Try sample PDF
+                  </button>
+                )}
               </div>
             )}
             
