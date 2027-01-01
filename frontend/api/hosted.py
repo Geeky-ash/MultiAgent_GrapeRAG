@@ -126,6 +126,7 @@ class HostedGenerator(Extractor):
         self.enabled = enabled and bool(settings.gemini_api_key)
         self.attempted = False
         self.method = "PDF excerpts"
+        self.reason = "request limit reached"
 
     async def synthesize(self, query: str, evidence: str) -> str:
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
@@ -141,11 +142,30 @@ class HostedGenerator(Extractor):
             async with session.post(url, json=body, allow_redirects=False,
                                     headers={"x-goog-api-key": settings.gemini_api_key}) as response:
                 if response.status != 200:
+                    self.reason = f"Gemini error {response.status}"
+                    if response.status in (400, 401, 403, 404, 429):
+                        # Match known categories only. Provider text may contain sensitive data.
+                        error = (await response.text()).lower()
+                        for marker, label in (
+                            ("reported as leaked", "key blocked by Google"),
+                            ("api_key_invalid", "invalid key"),
+                            ("api key not valid", "invalid key"),
+                            ("not supported for generatecontent", "unsupported model"),
+                            ("is not found", "model unavailable"),
+                            ("billing", "billing or quota restriction"),
+                            ("quota", "quota exceeded"),
+                            ("permission", "access denied"),
+                            ("location", "region unavailable"),
+                        ):
+                            if marker in error:
+                                self.reason += f" ({label})"
+                                break
                     logging.warning("Gemini request failed with status %d", response.status)
                     return ""
                 result = await response.json()
         candidate = result["candidates"][0]
         if candidate.get("finishReason") != "STOP":
+            self.reason = "incomplete model response"
             return ""
         answer = "".join(p.get("text", "") for p in candidate["content"]["parts"]
                          if not p.get("thought")).strip()
@@ -153,6 +173,7 @@ class HostedGenerator(Extractor):
         labels = set(re.findall(r"^\[([^\]\n]+)\]:", evidence, re.MULTILINE))
         if refs and all(r in labels for r in refs):
             return answer
+        self.reason = "unverified citations"
         return ""
 
     async def generate(self, query_raw: str, query_rewritten: str = "", fused_context: str = "",
@@ -163,11 +184,13 @@ class HostedGenerator(Extractor):
                 try:
                     answer = await self.synthesize(query_raw, fused_context[:12000])
                     if answer:
+                        self.reason = "answer failed verification"
                         self.method = "Gemini 3.5 Flash-Lite"
                         return answer
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, LookupError, TypeError):
-                    logging.warning("Gemini unavailable or invalid response")
-        self.method = "PDF excerpts (fallback)" if self.enabled else "PDF excerpts"
+                    self.reason = "Gemini unavailable or invalid response"
+                    logging.warning(self.reason)
+        self.method = f"PDF excerpts · {self.reason}" if self.enabled else "PDF excerpts"
         return await super().generate(query_raw, query_rewritten, fused_context, fallback_triples)
 
 

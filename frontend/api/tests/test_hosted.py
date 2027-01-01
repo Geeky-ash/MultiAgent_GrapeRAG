@@ -29,7 +29,7 @@ async def test_retry_does_not_bill_twice(monkeypatch: Any) -> None:
         await agent.generate("Which skills?", fused_context=CONTEXT)
         assert agent.method.startswith("Gemini")
         await agent.generate("Which skills?", fused_context=CONTEXT)
-        assert agent.method == "PDF excerpts (fallback)"
+        assert "failed verification" in agent.method
         generate.assert_awaited_once()
 
 
