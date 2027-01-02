@@ -4,20 +4,25 @@
 
 Ask questions about PDFs, see the passages behind an answer and inspect relationships extracted from the documents. A LangGraph workflow plans retrieval, gathers evidence, produces an answer and checks it before returning it.
 
-![A sample résumé query returns a cited skills list and six graph relationships](docs/screenshots/evidence.png)
+[![Adaptive GraphRAG landing page with an animated network](docs/screenshots/cover.jpg)](https://adaptive-graphrag.vercel.app)
 
 ## Try it in under a minute
 
-1. Open the [web app](https://adaptive-graphrag.vercel.app) and select **Try sample PDF**. This uploads a fictional résumé and fills in a question.
-2. Leave **Use Gemini** checked for AI synthesis, or uncheck it for PDF excerpts only. Select **Execute** to ask “What skills does the candidate have?”
-3. Compare the cited answer with the knowledge graph. Select **View Grounding** on the Python relationship to see the source filename.
-4. Use the feedback buttons to change graph weights for subsequent queries in the same tab.
+1. Select **Try sample PDF** on the [home page](https://adaptive-graphrag.vercel.app). The app loads a fictional résumé and fills in a question. To use your own samples, [open the workspace](https://adaptive-graphrag.vercel.app/#workspace) and select the PDFs together.
+2. Select **Execute**. When Gemini is available, uncheck **Use Gemini** if you prefer PDF excerpts.
+3. Watch **Agent activity** for the suggested search, actual retrieval method, generation method and verification result. Expand previous attempts to see where verification failed.
+4. Drag the graph to rotate it, or focus it and use the arrow keys. Select **Python** to filter connections, then select the relationship to inspect the retrieved text. Use **Reset graph** to see all connections again.
+5. Give feedback on the connections and ask another question. **Recent runs** keeps the last 20 questions in this tab until you refresh or replace the files.
+
+[![Cited skills, agent timings, verification scores and six graph relationships](docs/screenshots/evidence.png)](docs/screenshots/evidence.png)
 
 | Upload workspace | Source inspection |
 | --- | --- |
-| [![Workspace with PDF upload and sample button](docs/screenshots/workspace.png)](docs/screenshots/workspace.png) | [![Source dialog for the HAS_SKILL relationship](docs/screenshots/source.png)](docs/screenshots/source.png) |
+| [![Workspace with the sample question](docs/screenshots/workspace.png)](docs/screenshots/workspace.png) | [![Source dialog for the Python relationship](docs/screenshots/source.png)](docs/screenshots/source.png) |
 
-Screenshots captured in Chromium with Playwright using the hosted API implementation and the included sample. The verification score is a heuristic. Always compare important claims with the original PDF.
+Screenshots captured in Chromium with Playwright using the hosted API implementation in excerpt mode. Timings cover agent execution and exclude network and upload time. Scores are heuristic estimates. Check important claims against the original PDFs.
+
+The [event stream](frontend/api/src/workflow/stream.py) reports actual node starts and completions, with up to 30 retrieved relationships and six passage previews of up to 1,200 characters each. The graph shows evidence for the selected question. A source dialog shows retrieved passages from that file when available.
 
 ## How the two modes differ
 
@@ -53,7 +58,7 @@ flowchart TD
     C -->|No| F[Return insufficient evidence response]
 ```
 
-The [workflow](frontend/api/src/workflow/state_machine.py) uses hybrid retrieval for uploaded documents. Reciprocal rank fusion combines passage and graph results. The verifier weights faithfulness at 50%, answer relevance at 30% and temporal validity at 20%. The default retry limit is three.
+The [workflow](frontend/api/src/workflow/state_machine.py) uses hybrid retrieval for uploaded documents. Reciprocal rank fusion combines passage and graph results. The verifier weights faithfulness at 50%, answer relevance at 30% and temporal validity at 20%. The default limit is three attempts, including the first run.
 
 ## Run locally
 
@@ -88,7 +93,7 @@ From `frontend/api`, prepare the local configuration.
 
 ```powershell
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
-.\venv\Scripts\python.exe -m pip install streamlit graphviz pytest pytest-asyncio
+.\venv\Scripts\python.exe -m pip install streamlit graphviz pytest pytest-asyncio httpx
 ```
 
 Set `GEMINI_API_KEY` in the ignored `.env` file. Keep credentials out of Git. Gemini requests may send document text to the provider and incur usage charges. Run `index:app` in place of `hosted:app` for Gemini, or use [START_PROJECT_DEMO.bat](START_PROJECT_DEMO.bat) from the root. Keep this single-user backend local because it shares state across requests.

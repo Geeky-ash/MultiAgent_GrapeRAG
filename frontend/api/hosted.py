@@ -9,7 +9,7 @@ import json
 import os
 import re
 import sys
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fastapi import FastAPI, HTTPException, UploadFile
@@ -22,6 +22,7 @@ from src.storage.graph_store import GraphStore
 from src.storage.pdf_parser import generate_triples_and_chunks, parse_financial_entities
 from src.storage.vector_store import VectorStore
 from src.workflow.state_machine import build_graphrag_graph
+from src.workflow.stream import stream_run
 
 app = FastAPI(title="Adaptive GraphRAG demo")
 MAX_BYTES = 3_000_000
@@ -208,14 +209,16 @@ class HostedGenerator(Extractor):
 async def prepare(request: Question, engine: HostedGenerator) -> Any:
     graph = GraphStore()
     vectors = VectorStore(memory_only=True)
+    sources: Dict[str, str] = {}
     for i, doc in enumerate(request.documents, 1):
         parsed = parse_financial_entities(doc.text, doc.name)
         triples, chunks = generate_triples_and_chunks(parsed, i)
         for t in triples:
             t["w0"] = min(1.0, max(0.1, request.weights.get(t["triple_id"], t["w0"])))
         await graph.add_triples(triples[:100])
+        sources.update({c["chunk_id"]: doc.name for c in chunks})
         vectors.add_documents(chunks)
-    return build_graphrag_graph(graph=graph, vectors=vectors, engine=engine)
+    return build_graphrag_graph(graph=graph, vectors=vectors, engine=engine), sources
 
 
 @app.post("/api/chat_stream")
@@ -223,23 +226,14 @@ async def chat(request: Question) -> StreamingResponse:
     if sum(len(d.text) for d in request.documents) > MAX_TEXT:
         raise HTTPException(413, "Too much text.")
     engine = HostedGenerator(request.use_gemini)
-    workflow = await prepare(request, engine)
+    workflow, sources = await prepare(request, engine)
     state: Dict[str, Any] = {
         "query_raw": request.query, "query_rewritten": request.query,
         "uploaded_documents": [d.name for d in request.documents],
         "retry_count": 0, "execution_trace": [], "memory_logs": [],
     }
 
-    async def events() -> AsyncIterator[str]:
-        async for step in workflow.astream(state):
-            for node, update in step.items():
-                state.update(update)
-                event = {"type": "thought", "agent": node.split("_")[0].title(),
-                         "message": "Processing document evidence"}
-                yield f"data: {json.dumps(event)}\n\n"
-        method = "Insufficient evidence" if state.get("fallback_invoked") else engine.method
-        result = {"type": "done", "method": method, "answer": state["generated_response"],
-                  "score": state["verification_score"], "subgraph": state["retrieved_graph_triples"][:30]}
-        yield f"data: {json.dumps(result)}\n\n"
-
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+    return StreamingResponse(
+        stream_run(workflow, state, sources, engine), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+    )
