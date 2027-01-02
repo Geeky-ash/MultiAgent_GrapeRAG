@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from hosted import app, settings
 from src.schema import MetricBreakdown, VerificationOutput
+from src.storage.pdf_parser import generate_triples_and_chunks, parse_financial_entities
 from src.workflow.state_machine import verifier
 
 
@@ -55,3 +56,11 @@ def test_stream_keeps_retries_separate_and_hides_failed_drafts():
     assert rows[-2]["node"] == "fallback"
     assert rows[-1]["fallback"] and rows[-1]["attempts"] == len(checks)
     assert "private verifier feedback" not in json.dumps(rows)
+
+
+def test_keyword_mentions_do_not_imply_technology_use():
+    text = "Show handbook\nBlue Crew provides stage lighting.\nAdaptive GraphRAG / Fictional demo"
+    parsed = parse_financial_entities(text, "Handbook.pdf")
+    triples, _ = generate_triples_and_chunks(parsed, 1)
+    assert [t["predicate"] for t in triples if t["object"] == "GraphRAG"] == ["MENTIONS"]
+    assert any(t["predicate"] == "PROVIDES" and t["object"] == "stage lighting" for t in triples)

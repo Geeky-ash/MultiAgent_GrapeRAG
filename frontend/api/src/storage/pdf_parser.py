@@ -187,7 +187,8 @@ def generate_triples_and_chunks(parsed_doc: Dict[str, Any], idx: int) -> Tuple[L
         if parsed_doc.get("standing"):
             add_triple(person, "ACADEMIC_STANDING", parsed_doc["standing"])
         for skill in parsed_doc["skills"][:4]:
-            add_triple(clean_title, "USES_TECH", skill)
+            # A keyword in a document (including its footer) only establishes a mention.
+            add_triple(clean_title, "MENTIONS", skill)
 
     clean_title = doc_name.replace(".pdf", "").replace("_", " ")
     for line in lines[:80]:
